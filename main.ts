@@ -38,8 +38,10 @@
 //      damped (PERSIST) — growth never persists at full rate for 30 days.
 //      For younger games (< 5 active days) the slope is unmeasured noise,
 //      so a prior growth rate (YOUNG_PRIOR) is used instead, scaled by
-//      quality. This is the honest split: new launches are lottery tickets
-//      whose latent growth the snapshot cannot show.
+//      quality. Their level is also capped (YOUNG_LEVEL_CAP): a 2-4-day-old
+//      game has only launch days in its window, so a daily level in the
+//      thousands is launch inflation, not a sustainable rate — uncapped,
+//      one such game clears the gate on a dead week all by itself.
 //   5. Quality q from the favorites share and the session length, measured
 //      against the population medians of this snapshot's eligible games.
 //      Staying power shows, noisily, in these two fields; q scales the
@@ -73,6 +75,7 @@ const DECAY = 0.97; // growth rate multiplies by this each projected day
 const W_FAV = 8.0; // quality weight: favorites share vs population median
 const W_SESS = 0.04; // quality weight: session minutes vs population median
 const YOUNG_PRIOR = 0.06; // assumed daily growth for games with <5 active days
+const YOUNG_LEVEL_CAP = 1500; // young games' launch days inflate the level: never believe a daily level above this for a game with <5 active days
 const MIN_ACTIVE_FOR_SLOPE = 5; // active days needed before trusting a slope
 const SPIKE_RATIO = 2.5; // a day >= this x the active median is a spike
 const GATE = 1.1; // projected total / 100,000 a pick must clear
@@ -187,7 +190,12 @@ export function rankGames(games: Game[]): string[] {
   for (const g of eligible) {
     const days = activeDays(g.daily_visits);
     if (days.length === 0) continue; // no visits in the window: dead
-    const level = median(days.slice(-3).map(([, v]) => v));
+    let level = median(days.slice(-3).map(([, v]) => v));
+    if (days.length < MIN_ACTIVE_FOR_SLOPE && level > YOUNG_LEVEL_CAP) {
+      // A 2-4-day-old game has only launch days in its window, so a huge
+      // daily level is launch inflation, not a sustainable rate: cap it.
+      level = YOUNG_LEVEL_CAP;
+    }
 
     const fav = g.visits > 0 && Number.isFinite(g.favorites)
       ? Math.min(Math.max(g.favorites / g.visits, 0), 1)
