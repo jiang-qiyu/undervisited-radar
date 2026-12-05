@@ -34,11 +34,17 @@
 //   3. Level L = median of the last 3 surviving active days (robust to
 //      day-to-day noise and to any spike that slipped through).
 //   4. Trend: log-linear slope of daily visits over the surviving active
-//      days. For games with >= 5 active days the measured slope is used,
-//      damped (PERSIST) — growth never persists at full rate for 30 days.
-//      For younger games (< 5 active days) the slope is unmeasured noise,
-//      so a prior growth rate (YOUNG_PRIOR) is used instead, scaled by
-//      quality. Their level is also capped (YOUNG_LEVEL_CAP): a 2-4-day-old
+//      days. How much of the slope is assumed to persist grows with the
+//      active days behind it: a slope over 14 days is proven sustained
+//      growth (persists at 0.85); over 5 days it is a hint (persists at
+//      0.60). A short history's steep slope is often a launch ramp or a
+//      fading surge, not growth that lasts 30 days — the old single
+//      persistence let 7-day-old games with steep slopes clear the gate
+//      while proven 13-day growers sat just below it. For younger games
+//      (< 5 active days) the slope is unmeasured noise, so a prior growth
+//      rate (YOUNG_PRIOR) is used instead, scaled by quality and scaled
+//      down by how few days back it (a 2-day-old game gets 70% of the
+//      prior). Their level is also capped (YOUNG_LEVEL_CAP): a 2-4-day-old
 //      game has only launch days in its window, so a daily level in the
 //      thousands is launch inflation, not a sustainable rate — uncapped,
 //      one such game clears the gate on a dead week all by itself.
@@ -53,7 +59,6 @@
 //      stay shut on a dead week.
 //   7. Project 30 days: each day's visits grow at the (decaying) growth
 //      rate from level L; projected total = visits + that 30-day sum.
-//      Score = projected total / 100,000.
 // Rank by score descending; keep picks with score >= GATE (at most 10).
 // The gate is the whole game on a no-breakout week: nothing clearing it
 // means an empty list, which is the only answer that scores there. A high
@@ -70,7 +75,6 @@ import { join } from 'node:path';
 
 // --- tunable parameters (see README.md for what each one does) ---
 const MAX_SLOPE = 0.25; // fastest daily log-growth the model will believe
-const PERSIST = 0.7; // share of the measured slope assumed to persist
 const DECAY = 0.97; // growth rate multiplies by this each projected day
 const W_FAV = 8.0; // quality weight: favorites share vs population median
 const W_SESS = 0.04; // quality weight: session minutes vs population median
@@ -207,10 +211,18 @@ export function rankGames(games: Game[]): string[] {
     let growth: number;
     if (days.length >= MIN_ACTIVE_FOR_SLOPE) {
       const slope = Math.min(Math.max(logSlope(days), -0.1), MAX_SLOPE);
-      growth = Math.max(slope, 0) * PERSIST * quality * drift;
+      // Persistence grows with the days behind the slope: a slope over 14
+      // days is proven sustained growth and persists at 0.85; over 5 days
+      // it is a hint and persists at 0.60. A short history's steep slope is
+      // often a launch ramp or a fading surge, not growth that lasts 30 days.
+      const persist = Math.min(Math.max(0.45 + 0.03 * days.length, 0.45), 0.85);
+      growth = Math.max(slope, 0) * persist * quality * drift;
     } else {
       // New launch: the slope over 2-4 days is launch noise, not a trend.
-      growth = YOUNG_PRIOR * quality * drift;
+      // The prior is scaled down by how few days back it: a 2-day-old
+      // game's launch level is the least proven, so it gets 70% of the
+      // prior; a 4-day-old game gets 90%.
+      growth = YOUNG_PRIOR * quality * drift * (0.5 + 0.5 * days.length / MIN_ACTIVE_FOR_SLOPE);
     }
 
     // Project 30 days from the level, growth decaying each day.
